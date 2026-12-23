@@ -1,4 +1,7 @@
 import getSession from '../../../../server/utils/auth/getSession.js';
+import getGuest from '../../../../server/utils/guests/getGuest.js';
+import { guestPublicId } from '../../../../server/utils/guests/publicId.js';
+import { GUEST_COOKIE } from '../../../../server/utils/guests/constants.js';
 import getHub from '../../../../server/utils/realtime/getHub.js';
 import { TOO_MANY_CONNECTIONS_CODE } from '../../../../server/utils/realtime/constants.js';
 
@@ -9,14 +12,32 @@ import { TOO_MANY_CONNECTIONS_CODE } from '../../../../server/utils/realtime/con
   hands the hub's frames back to the socket. Channels, authorization, delivery and replay all live in
   server/utils/realtime.
 
+  A visitor who is not logged in but has a guest cookie connects as a guest. Its `user` is { id: guestPublicId(token), name: 'Guest',
+  guest: true }: the id is a hash of the guest's token, so everyone who shares a channel with it can tell it apart without ever
+  seeing the token. A guest holds what the system:Guests group holds, and a restricted guest is refused. See docs/guests.md.
+
   Client to server: { type: 'subscribe', channel, since? }, { type: 'unsubscribe', channel } and
   { type: 'send', channel, data, ref? }. A send is handed to the channel's own handler; with a `ref` the
   handler's return value comes back as an ack carrying the same ref.
   Server to client: ready, subscribed, unsubscribed, message, direct, ack, gap and error frames.
 */
 export default async (request, socket) => {
-  const token = request.cookies.session_token;
-  const [error, sessionData] = await getSession({ token });
+  let token = request.cookies.session_token;
+  let [error, sessionData] = token ? await getSession({ token }) : [{ code: 401 }, null];
+  let user = sessionData?.user;
+
+  if(error && error.code !== 500 && request.cookies[GUEST_COOKIE]){
+    const guestToken = request.cookies[GUEST_COOKIE];
+    const [guestError, found] = await getGuest({ token: guestToken });
+    if(!guestError){
+      if(found.guest.restrictedAt) return socket.reject(403, 'Restricted');
+      token = guestToken;
+      user = { id: guestPublicId(guestToken), name: 'Guest', guest: true };
+      error = null;
+    } else if(guestError.code === 500){
+      error = guestError;
+    }
+  }
 
   if(error){
     return error.code === 500
@@ -35,7 +56,7 @@ export default async (request, socket) => {
   socket.on('open', () => {
     const [addError, added] = hub.addSubscriber({
       token,
-      user: sessionData.user,
+      user,
       path: request.path,
       deliver: send,
       close: (code, reason) => socket.close(code, reason)
@@ -48,8 +69,8 @@ export default async (request, socket) => {
     }
 
     subscriberId = added.id;
-    socket.data.userId = sessionData.user.id;
-    send({ type: 'ready', userId: sessionData.user.id });
+    socket.data.userId = user.id;
+    send({ type: 'ready', userId: user.id });
   });
 
   socket.on('message', async (data, isBinary) => {

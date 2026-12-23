@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Guests can use realtime.** A visitor who has not logged in can open the realtime socket with their guest cookie, so a guest can play a game or join a chat. On the socket a guest is `{ id, name: 'Guest', guest: true }`; the id is the new `guestPublicId(token)`, a one-way hash of the guest's token that starts `guest:` and is safe to show to other people (the token is not). A channel that asks for a `permission` admits a guest only when `system:Guests` holds it, a channel with an `authorize` function is told `user.guest`, a restricted guest is refused with `403`, and a guest's sockets are closed when it is deleted or merged into an account on login. `guestPublicId` and `isGuestId` are in the SDK. A logged-in session still wins over a guest cookie. See docs/realtime.md and docs/guests.md.
+
+## [4.18.2] - 2026-11-14
+
+### Fixed
+
+- **The permissions of `system:Guests` (and `system:Users` and `system:Restricted`) can be changed.** The groups API and the admin group page refused every group not made by a person, so the guest group could never be given a permission even though the guest docs say to do it in the admin, and `system:Users` could not be edited either. Those three groups, whose permissions are the site's to choose, now take permissions added and removed on their admin page and through `POST`/`DELETE /kempo/api/groups/:name/permissions`. Their names and descriptions are still kempo's, and every other group an extension or kempo owns, and `system:Administrators`, stay as they were.
+
 ## [4.18.0] - 2026-11-14
 
 Requires a restart once: the `system:Guests` and `system:Restricted` groups and the new `guestSession.restrictedAt` column are added when the server starts.

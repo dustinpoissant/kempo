@@ -160,6 +160,8 @@
 				*/
 
 				const isCustom = owner === 'custom';
+				// The permissions of these system groups are the site's to choose (see assertPermissionsEditable.js); their names are not.
+				const permissionsEditable = isCustom || ['system:Users', 'system:Guests', 'system:Restricted'].includes(groupName);
 				const $saveBtn = document.getElementById('saveBtn');
 				const $groupOwner = document.getElementById('groupOwner');
 				const $groupNameInput = document.getElementById('groupNameInput');
@@ -310,7 +312,7 @@
 					document.getElementById('adminPermsMsg').style.display = '';
 					$permissionsTable.style.display = 'none';
 				} else if(canReadPerms){
-					if(canEdit && isCustom){
+					if(canEdit && permissionsEditable){
 						$permissionsTable.setAttribute('request-delete', '');
 						$permissionsTable.setAttribute('enable-selection', '');
 

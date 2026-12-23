@@ -1,10 +1,15 @@
 import { mkdir, mkdtemp, writeFile, rm } from 'fs/promises';
 import os from 'os';
 import path from 'path';
+import crypto from 'crypto';
 import postgres from 'postgres';
-import { sql, eq, like } from 'drizzle-orm';
+import { sql, eq, like, inArray } from 'drizzle-orm';
 import db from '../server/db/index.js';
-import { realtimeMessage, realtimeChannel, session, user, hook, extension, group, groupPermission, permission, userGroup } from '../server/db/schema.js';
+import { realtimeMessage, realtimeChannel, session, user, hook, extension, group, groupPermission, permission, userGroup, guestSession } from '../server/db/schema.js';
+import createGuest from '../server/utils/guests/createGuest.js';
+import mergeGuest from '../server/utils/guests/mergeGuest.js';
+import { guestPublicId, isGuestId } from '../server/utils/guests/publicId.js';
+import { GUESTS_GROUP } from '../server/utils/setup/systemGroups.js';
 import createUser from '../server/utils/users/createUser.js';
 import createSession from '../server/utils/sessions/createSession.js';
 import createGroup from '../server/utils/groups/createGroup.js';
@@ -59,7 +64,8 @@ const PACKAGE_DIR = path.join(process.cwd(), 'node_modules', 'realtime-hub-test'
 const WARM_GROUP = 'realtime-hub-test:Warmers';
 const WARM_PERMISSION = 'realtime-hub-test:warm:read';
 const SINGLETON = Symbol.for('kempo.realtime.hub');
-const state = { hubs: [], errors: [], channels: [], hookDirs: [], observer: null };
+const GUEST_PERMISSION = 'realtime-hub-test:guest:read';
+const state = { hubs: [], errors: [], channels: [], hookDirs: [], observer: null, guestTokens: [] };
 
 const makeHub = (options = {}) => {
   const hub = new Hub({
@@ -85,11 +91,11 @@ let userCounter = 0;
 /*
   A stand-in for one open socket: it records every frame the hub delivers and how it was closed.
 */
-const connect = (hub, { userId = `hub-test-user-${++userCounter}`, token = `hub-test-token-${userCounter}` } = {}) => {
+const connect = (hub, { userId = `hub-test-user-${++userCounter}`, token = `hub-test-token-${userCounter}`, guest = false } = {}) => {
   const client = { userId, frames: [], deliveries: [], closed: null, behind: false };
   const [error, added] = hub.addSubscriber({
     token,
-    user: { id: userId, name: userId, email: `${userId}@test.local` },
+    user: { id: userId, name: userId, email: `${userId}@test.local`, guest },
     path: '/test',
     // A client that is behind refuses a delivery that opted in to being dropped, as a real socket does
     deliver: (frame, options) => {
@@ -142,6 +148,9 @@ const cleanup = async () => {
   await db.delete(group).where(eq(group.name, WARM_GROUP)).catch(() => {});
   await db.delete(permission).where(eq(permission.name, WARM_PERMISSION)).catch(() => {});
   for(const name of state.channels.splice(0)) unregisterChannel(name);
+  await db.delete(groupPermission).where(eq(groupPermission.permissionName, GUEST_PERMISSION)).catch(() => {});
+  await db.delete(permission).where(eq(permission.name, GUEST_PERMISSION)).catch(() => {});
+  await db.delete(guestSession).where(inArray(guestSession.token, state.guestTokens.splice(0))).catch(() => {});
   await db.delete(realtimeMessage).where(like(realtimeMessage.channel, `${OWNER}:%`)).catch(() => {});
   await db.delete(realtimeChannel).where(like(realtimeChannel.channel, `${OWNER}:%`)).catch(() => {});
   const [row] = await db.select().from(user).where(eq(user.email, USER_EMAIL));
@@ -518,6 +527,86 @@ const tests = () => ({
       expect(summary.connections.length === 1 && summary.connections[0].id === staying.id, 'the closed socket should be removed from the hub');
     });
     pass('session revocation');
+  },
+
+  'a guest connects with a public id, holds what system:Guests holds, and is told apart in channels': async ({ pass }) => {
+    await withCleanup(async () => {
+      const [, one] = await createGuest();
+      const [, two] = await createGuest();
+      state.guestTokens.push(one.token, two.token);
+      const oneId = guestPublicId(one.token);
+
+      expect(isGuestId(oneId) && oneId !== guestPublicId(two.token), 'each guest has its own id, marked as a guest');
+      expect(guestPublicId(one.token) === oneId, 'the id is the same every time');
+      expect(!oneId.includes(one.token) && oneId.length < 40, 'the id does not contain the token');
+      expect(guestPublicId('') === null && guestPublicId(undefined) === null && !isGuestId('a-user-uuid'), 'no token gives no id, and a user id is not a guest id');
+
+      // A channel that asks for a permission: a guest has it only when the system:Guests group does
+      const [permissionError] = await createPermission({ resource: 'guest', action: 'read', description: 'Hub test: read as a guest', owner: OWNER });
+      expect(!permissionError, `could not create the permission: ${permissionError?.msg}`);
+      await db.insert(group).values({ name: GUESTS_GROUP, description: 'Every guest', owner: 'system', createdAt: new Date() }).onConflictDoNothing();
+      const gated = channel('guest-gated', { authorize: undefined, permission: GUEST_PERMISSION });
+      const hub = makeHub();
+      const guest = connect(hub, { userId: oneId, token: one.token, guest: true });
+
+      let [error] = await hub.subscribe({ id: guest.id, channel: gated });
+      expect(error?.code === 403, `a guest without the permission is refused, got ${error?.code}`);
+
+      await db.insert(groupPermission).values({ id: crypto.randomUUID(), groupName: GUESTS_GROUP, permissionName: GUEST_PERMISSION, createdAt: new Date() });
+      [error] = await hub.subscribe({ id: guest.id, channel: gated });
+      expect(error === null, `a guest with the permission is let in, got ${error?.msg}`);
+
+      // A channel's own authorize function is told it is a guest, and by what id
+      const seen = [];
+      const room = channel('guest-room', { authorize: ({ user }) => { seen.push(user); return user.id === oneId; } });
+      const other = connect(hub, { userId: guestPublicId(two.token), token: two.token, guest: true });
+      await subscribe(hub, guest, room);
+      [error] = await hub.subscribe({ id: other.id, channel: room });
+      expect(error?.code === 403, 'another guest is not let into a room it is not a member of');
+      expect(seen[0].guest === true && seen[0].id === oneId && !('token' in seen[0]), 'authorize is given the guest flag and id, never the token');
+
+      // A message handler sees the same, so it can key what it keeps for the guest
+      const handled = [];
+      const echo = channel('guest-echo', { onMessage: ({ user }) => { handled.push(user); return { id: user.id }; } });
+      await subscribe(hub, guest, echo);
+      const [, reply] = await hub.handleMessage({ id: guest.id, channel: echo, data: {} });
+      expect(reply.id === oneId && handled[0].guest === true, 'a handler is given the guest');
+
+      // And a user is not a guest
+      const person = connect(hub, { userId: 'a-person' });
+      await subscribe(hub, person, echo);
+      await hub.handleMessage({ id: person.id, channel: echo, data: {} });
+      expect(handled[1].guest === false, 'a user is never flagged as a guest');
+    });
+    pass('guest sockets');
+  },
+
+  'a guest socket is closed when the guest logs in or is deleted, and one still a guest is left alone': async ({ pass }) => {
+    await withCleanup(async () => {
+      const [, staying] = await createGuest();
+      const [, merging] = await createGuest();
+      const [, deleting] = await createGuest();
+      state.guestTokens.push(staying.token, merging.token, deleting.token);
+      const [, person] = await createUser({ name: 'Realtime Hub', email: USER_EMAIL, password: 'RealtimeHub123!', emailVerified: true });
+
+      const hub = makeHub({ sessionCheckMs: 100 });
+      const stays = connect(hub, { userId: guestPublicId(staying.token), token: staying.token, guest: true });
+      const merges = connect(hub, { userId: guestPublicId(merging.token), token: merging.token, guest: true });
+      const deletes = connect(hub, { userId: guestPublicId(deleting.token), token: deleting.token, guest: true });
+
+      await wait(350);
+      expect(stays.closed === null && merges.closed === null && deletes.closed === null, 'a live guest must not be closed');
+
+      const [mergeError] = await mergeGuest({ guestSessionId: merging.token, userId: person.user.id });
+      expect(!mergeError, `could not merge: ${mergeError?.msg}`);
+      await db.delete(guestSession).where(eq(guestSession.token, deleting.token));
+
+      await until(() => merges.closed !== null && deletes.closed !== null, 'the merged and deleted guests to be closed');
+      expect(merges.closed.code === 4401 && deletes.closed.code === 4401, 'they are closed with the session-ended code, so the client does not retry');
+      await wait(350);
+      expect(stays.closed === null, 'a guest that is still a guest is unaffected');
+    });
+    pass('guest session ending');
   },
 
   'the listening connection recovers from being killed, and persisted messages are not lost': async ({ pass }) => {

@@ -4,6 +4,7 @@ import { and, asc, eq, gt } from 'drizzle-orm';
 import db from '../../db/index.js';
 import { realtimeMessage, realtimeChannel } from '../../db/schema.js';
 import getSession from '../auth/getSession.js';
+import getGuest from '../guests/getGuest.js';
 import triggerHook from '../hooks/triggerHook.js';
 import pruneMessages from './pruneMessages.js';
 import { resolveChannel, authorizeSubscription, loadMessageHandler } from './channels.js';
@@ -93,7 +94,7 @@ export default class Hub {
     this.#subscribers.set(id, {
       id,
       token,
-      user: { id: user.id, name: user.name, email: user.email },
+      user: { id: user.id, name: user.name, email: user.email, guest: user.guest === true },
       path,
       connectedAt: now,
       lastActivity: now,
@@ -681,7 +682,8 @@ export default class Hub {
       }
 
       for(const [token, subscribers] of byToken){
-        const [error] = await getSession({ token });
+        // A guest's token is checked against guest sessions: it ends when the guest is deleted or logs in (is merged)
+        const [error] = subscribers[0].user.guest ? await getGuest({ token }) : await getSession({ token });
         if(!error || error.code !== 404) continue;
 
         for(const subscriber of subscribers){

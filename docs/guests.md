@@ -33,7 +33,7 @@ If a registration needs email verification, nobody is logged in yet, so the gues
 
 ## Permissions for guests
 
-A guest holds the permissions of the **`system:Guests`** group, the guest counterpart of `system:Users`. It starts with none, so a site that never touches it behaves as before. Give it permissions in the admin (Accounts, Groups) to let guests do something: an extension asks for the permissions it needs, and a site decides whether visitors who have not logged in get them.
+A guest holds the permissions of the **`system:Guests`** group, the guest counterpart of `system:Users`. It starts with none, so a site that never touches it behaves as before. Give it permissions in the admin (Accounts, Groups, then the group) to let guests do something: an extension asks for the permissions it needs, and a site decides whether visitors who have not logged in get them.
 
 - Every guest has the same permissions: a guest is a session, not a person, so there is nothing to give one guest and not another.
 - A logged-in person is never a member. Adding one is refused, and they get the permissions of `system:Users` and their own groups only. When a guest logs in, they stop being a guest and no longer have the group's permissions.
@@ -159,6 +159,10 @@ const [mergeError] = await mergeGuestIntoLogin({ guestSessionId: guestToken, use
 if(mergeError) return response.status(mergeError.code).json({ error: mergeError.msg });
 if(guestToken) response.clearCookie(GUEST_COOKIE, { path: '/' });
 ```
+
+## Guests in realtime
+
+A guest can open the realtime socket (`/kempo/api/realtime`) with its guest cookie, so a guest can take part in a game or a chat. On the socket it is a user-shaped object `{ id, name: 'Guest', guest: true }` whose id is `guestPublicId(token)`, a one-way hash that starts `guest:` and is safe to show to other people, where the token itself must never be. Use it as the key for anything you keep for a guest that other people see. See [Realtime](realtime.md#guests).
 
 ## HTTP API
 

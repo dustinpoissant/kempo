@@ -63,7 +63,7 @@ Groups are named roles (e.g. `system:Administrators`, `blog:Bloggers`). Users ca
 
 ### Group Name Convention
 
-Group names use a colon-separated prefix to indicate ownership: `owner:GroupName`. System groups use `system:`, extensions use their package name.
+Group names use a colon-separated prefix to indicate ownership: `owner:GroupName`. System groups use `system:`, extensions use their package name. The name and description of a group kempo or an extension owns are set by its code, but what `system:Users`, `system:Guests` and `system:Restricted` hold is the site's to choose: add and remove their permissions on the group's admin page (or `POST`/`DELETE /kempo/api/groups/:name/permissions`).
 
 ### Adding Users to Groups
 

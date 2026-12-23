@@ -6,6 +6,13 @@ export const GUESTS_GROUP = 'system:Guests';
 export const RESTRICTED_GROUP = 'system:Restricted';
 
 /*
+  The system groups whose permissions a site decides. Their names and descriptions are kempo's, but what they hold is the site's
+  to choose: system:Users is what every signed-in user has (extensions add to it when installed), and the other two are the guest
+  and restriction groups, which start empty. Everything else owned by `system` is set by code (see assertPermissionsEditable).
+*/
+export const SITE_CONFIGURED_GROUPS = ['system:Users', GUESTS_GROUP, RESTRICTED_GROUP];
+
+/*
   The groups kempo adds after a site may already exist. A new site gets every group when it is set up (seedDatabase), and
   `ensureSystemGroups` adds any that an older site is missing when the server starts. It only adds: a group that exists is never
   touched, and one that is added holds no permissions, so nothing changes for the site until someone grants it some.

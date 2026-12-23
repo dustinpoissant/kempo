@@ -1,6 +1,7 @@
 import { join, resolve, sep } from 'path';
 import { pathToFileURL } from 'url';
 import userHasPermission from '../permissions/userHasPermission.js';
+import guestHasPermission from '../permissions/guestHasPermission.js';
 import { getEnabledExtensions } from '../extensions/scopeCache.js';
 import parseDuration from './duration.js';
 
@@ -230,7 +231,10 @@ export const authorizeSubscription = async ({ config, user }) => {
   if(config.source === 'implicit') return [null, config.userId === user.id];
 
   if(config.permission){
-    const [error, allowed] = await userHasPermission(user.id, config.permission);
+    // A guest holds what the system:Guests group holds. A restricted guest never gets this far: the socket is refused.
+    const [error, allowed] = user.guest
+      ? await guestHasPermission(config.permission)
+      : await userHasPermission(user.id, config.permission);
     if(error) return [error, null];
     if(!allowed) return [null, false];
   }

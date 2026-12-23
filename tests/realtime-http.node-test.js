@@ -4,7 +4,7 @@ import { spawn } from 'child_process';
 import { writeFile, mkdir, rm, readFile } from 'fs/promises';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
-import { sql, eq } from 'drizzle-orm';
+import { sql, eq, inArray } from 'drizzle-orm';
 import { reachable, seedDatabase, integrationOnly, unitTier } from './helpers/db.js';
 
 /*
@@ -37,6 +37,10 @@ const addUserToGroup = (await load('server/utils/groups/addUserToGroup.js')).def
 const publish = (await load('server/utils/realtime/publish.js')).default;
 const createHook = (await load('server/utils/hooks/createHook.js')).default;
 const { connect } = await load('src/kempo/realtime.js');
+const createGuest = (await load('server/utils/guests/createGuest.js')).default;
+const restrictGuest = (await load('server/utils/guests/restrictGuest.js')).default;
+const { guestPublicId } = await load('server/utils/guests/publicId.js');
+const { guestSession } = await load('server/db/schema.js');
 
 const databaseReachable = await reachable(db);
 
@@ -67,11 +71,12 @@ const GUARDED = `${EXTENSION}:guarded`;
 const PACKAGE_DIR = path.join(root, 'node_modules', EXTENSION);
 const HOOK_EVENTS = ['realtime:connected', 'realtime:subscribed', 'realtime:unsubscribed', 'realtime:disconnected', 'realtime:before_subscribe'];
 
-const state = { server: null, port: null, tmp: null, cookies: {}, ids: {} };
+const state = { server: null, port: null, tmp: null, cookies: {}, ids: {}, guests: [] };
 
 const randomPort = () => 10000 + Math.floor(Math.random() * 20000);
 
 const purge = async () => {
+  if(state.guests.length) await db.delete(guestSession).where(inArray(guestSession.token, state.guests.splice(0))).catch(() => {});
   await db.delete(hook).where(eq(hook.owner, EXTENSION)).catch(() => {});
   await rm(PACKAGE_DIR, { recursive: true, force: true }).catch(() => {});
   await db.delete(extension).where(eq(extension.name, EXTENSION)).catch(() => {});
@@ -142,14 +147,15 @@ const login = async ({ email, password }) => {
 const socketUrl = () => `ws://127.0.0.1:${state.port}/kempo/api/realtime`;
 
 // The status of a handshake, without keeping the connection: a refusal is a plain HTTP response.
-const handshakeStatus = ({ cookie, origin }) => new Promise((resolve, reject) => {
+const handshakeStatus = ({ cookie, guest, origin }) => new Promise((resolve, reject) => {
   const headers = {
     Connection: 'Upgrade',
     Upgrade: 'websocket',
     'Sec-WebSocket-Key': crypto.randomBytes(16).toString('base64'),
     'Sec-WebSocket-Version': '13'
   };
-  if(cookie) headers.Cookie = `session_token=${cookie}`;
+  const cookies = [cookie && `session_token=${cookie}`, guest && `kempo_guest=${guest}`].filter(Boolean);
+  if(cookies.length) headers.Cookie = cookies.join('; ');
   if(origin) headers.Origin = origin;
 
   const request = http.request({ host: '127.0.0.1', port: state.port, path: '/kempo/api/realtime', headers });
@@ -160,8 +166,9 @@ const handshakeStatus = ({ cookie, origin }) => new Promise((resolve, reject) =>
   request.end();
 });
 
-const openSocket = async (cookie) => {
-  const socket = new WebSocket(socketUrl(), { headers: { Cookie: `session_token=${cookie}` } });
+const openSocket = async (cookie, { guest } = {}) => {
+  const cookies = [cookie && `session_token=${cookie}`, guest && `kempo_guest=${guest}`].filter(Boolean).join('; ');
+  const socket = new WebSocket(socketUrl(), { headers: { Cookie: cookies } });
   const client = { socket, frames: [], closed: null };
   socket.addEventListener('message', event => client.frames.push(JSON.parse(event.data)));
   socket.addEventListener('close', event => { client.closed = event.code; });
@@ -282,6 +289,38 @@ const buildTests = () => ({
     expect(await handshakeStatus({ cookie: state.cookies.member, origin: 'http://evil.test' }) === 403, 'a valid session sent from a foreign origin must be refused, or any site could open a socket as the signed-in user');
     expect(await handshakeStatus({ cookie: state.cookies.member, origin: `http://127.0.0.1:${state.port}` }) === 101, 'a valid session from the same origin should be accepted');
     expect(await handshakeStatus({ cookie: state.cookies.member }) === 101, 'a valid session with no Origin (a non-browser client) should be accepted');
+    pass();
+  },
+
+  'a visitor with only a guest cookie connects as a guest, and a login wins over it': async ({ pass }) => {
+    const [, guest] = await createGuest();
+    const [, restricted] = await createGuest();
+    state.guests.push(guest.token, restricted.token);
+    await restrictGuest({ token: restricted.token });
+
+    expect(await handshakeStatus({ guest: guest.token }) === 101, 'a guest cookie should be accepted');
+    expect(await handshakeStatus({ guest: 'z'.repeat(43) }) === 401, 'a guest cookie matching no guest should be a 401');
+    expect(await handshakeStatus({ guest: restricted.token }) === 403, 'a restricted guest should be refused');
+    expect(await handshakeStatus({ cookie: 'a'.repeat(64), guest: guest.token }) === 101, 'a dead login with a live guest is a guest');
+
+    const asGuest = await openSocket(null, { guest: guest.token });
+    const both = await openSocket(state.cookies.member, { guest: guest.token });
+    try {
+      await until(() => asGuest.of('ready').length === 1 && both.of('ready').length === 1, 'both ready frames');
+      expect(asGuest.of('ready')[0].userId === guestPublicId(guest.token), 'a guest is told its public id');
+      expect(!JSON.stringify(asGuest.frames).includes(guest.token), 'the guest token is never sent back');
+      expect(both.of('ready')[0].userId === state.ids.member, 'a valid login is used even when a guest cookie is sent too');
+
+      // A guest has no private user channel but its own, and cannot listen on a user\'s
+      asGuest.send({ type: 'subscribe', channel: `user:${state.ids.member}` });
+      await until(() => asGuest.of('error').length === 1, 'the refusal');
+      expect(asGuest.of('error')[0].code === 403, 'a guest cannot subscribe to a user\'s channel');
+      asGuest.send({ type: 'subscribe', channel: `user:${guestPublicId(guest.token)}` });
+      await until(() => asGuest.of('subscribed').length === 1, 'the guest\'s own channel');
+    } finally {
+      asGuest.socket.close();
+      both.socket.close();
+    }
     pass();
   },
 

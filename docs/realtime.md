@@ -119,6 +119,14 @@ realtime.unregisterChannel({ channel });
 
 The startup warning above does not apply to a `scope: "process"` channel like this, because it only ever needs to exist on the process that holds the room, and you register it before you tell anyone its name. Anyone connected to a process that does not hold it is refused with a `404`, which is correct. `unregisterChannel` returns `[null, { removed, dropped }]`; every subscriber this process holds is unsubscribed and receives an `error` frame with code `410`, and the browser client stops treating the channel as live. Removing a channel that is not registered is harmless.
 
+### Guests
+
+A visitor who has not logged in but holds a guest cookie (see [Guest sessions](guests.md)) can open the socket too, and is a **guest** there. Its `user` (in an `authorize` function, an `onMessage` handler and the `user` of `realtime:before_subscribe`) is `{ id, name: 'Guest', guest: true }`, and `userId` in the realtime hooks is the same id. The id is `guestPublicId(token)`: a one-way hash of the guest's token that starts `guest:`, the same every time and never a uuid, so people sharing a channel can tell a guest apart without ever seeing its token (which stays in an httpOnly cookie). A logged-in session wins over a guest cookie sent with it.
+
+- A channel with a `permission` admits a guest only when the `system:Guests` group holds that permission. A channel with only an `authorize` function decides for itself; check `user.guest` there if guests should not get in.
+- A guest's own channel is `user:guest:<id>`. Nobody else can subscribe to it.
+- A restricted guest is refused at the handshake (`403`). A guest that is deleted, or logs in and so is merged into an account, has its sockets closed with 4401 (the same code as an ended session, so the browser client does not retry) within the session-check interval. An extension that keeps something for the guest should move it on `guest:merged`, and ask the browser to reconnect as the user.
+
 ## Delivery guarantees
 
 | | Channel that does not persist (default) | Channel with `persist: true` |

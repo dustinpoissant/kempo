@@ -16,6 +16,8 @@ const { group, groupPermission, permission, user, userGroup, guestSession } = aw
 const { createUser, deleteUser, addUserToGroup, getGuestPermissions, guestHasPermission, getUserGroups, getUserPermissions, createGuest, restrictGuest, isGuestRestricted, pruneGuests, markUserRestricted, removeUserFromGroup } = await load('server/sdk.js');
 const checkPageAccess = (await load('server/utils/pages/checkPageAccess.js')).default;
 const { ensureSystemGroups, GUESTS_GROUP, RESTRICTED_GROUP } = await load('server/utils/setup/systemGroups.js');
+const assertPermissionsEditable = (await load('server/utils/groups/assertPermissionsEditable.js')).default;
+const assertEditable = (await load('server/utils/groups/assertEditable.js')).default;
 const addPermissionToGroup = (await load('server/utils/permissions/addPermissionToGroup.js')).default;
 const removePermissionFromGroup = (await load('server/utils/permissions/removePermissionFromGroup.js')).default;
 
@@ -89,6 +91,17 @@ const buildTests = () => ({
 
     await removePermissionFromGroup(GUESTS_GROUP, PERMISSION);
     expect((await guestHasPermission(PERMISSION))[1] === false, 'and gone once taken away');
+    pass();
+  },
+
+  'the permissions of the groups a site configures can be changed, and those of other system groups cannot': async ({ pass }) => {
+    await seedDatabase();
+    for(const name of ['system:Users', GUESTS_GROUP, RESTRICTED_GROUP]){
+      expect(!(await assertPermissionsEditable(name))[0], `${name} permissions are editable`);
+    }
+    expect((await assertPermissionsEditable('system:Administrators'))[0]?.code === 403, 'the Administrators group is not');
+    expect((await assertPermissionsEditable('no-such-group'))[0]?.code === 404, 'an unknown group is not found');
+    expect((await assertEditable(GUESTS_GROUP))[0]?.code === 403, 'and the group itself (its name) is still kempo\'s');
     pass();
   },
 

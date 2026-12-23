@@ -1,6 +1,6 @@
 import currentUserHasPermission from '../../../../../../server/utils/permissions/currentUserHasPermission.js';
 import removePermissionFromGroup from '../../../../../../server/utils/permissions/removePermissionFromGroup.js';
-import assertEditable from '../../../../../../server/utils/groups/assertEditable.js';
+import assertPermissionsEditable from '../../../../../../server/utils/groups/assertPermissionsEditable.js';
 
 export default async (request, response) => {
 	const token = request.cookies.session_token;
@@ -21,7 +21,7 @@ export default async (request, response) => {
 	}
 
 	const { name } = request.params;
-	const [editError] = await assertEditable(decodeURIComponent(name));
+	const [editError] = await assertPermissionsEditable(decodeURIComponent(name));
 	if(editError){
 		return response.status(editError.code).json({ error: editError.msg });
 	}

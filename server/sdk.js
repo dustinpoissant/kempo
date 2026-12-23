@@ -62,6 +62,7 @@ export { default as markUserRestricted } from './utils/guests/markUserRestricted
 export { default as listGuests } from './utils/guests/listGuests.js';
 export { default as pruneGuests } from './utils/guests/pruneGuests.js';
 export { GUEST_COOKIE, RESTRICTED_COOKIE } from './utils/guests/constants.js';
+export { guestPublicId, isGuestId, GUEST_ID_PREFIX } from './utils/guests/publicId.js';
 
 /*
   Groups

@@ -1838,6 +1838,10 @@ Starts a guest session. Returns `[null, { token, createdAt }]`. The token is the
 
 Returns an unmerged guest, renewing its last-seen time at most once a minute. Returns `[null, { guest, touched }]`. `404` for an unknown or merged guest.
 
+### `guestPublicId(token)` / `isGuestId(id)`
+
+The id other people know a guest by: a one-way hash of its token, `guest:` and 24 hex characters, the same every time and impossible to turn back into the token. It is the `user.id` a guest has on the realtime socket. Use it (never the token) when something you show to other people names a guest. `guestPublicId` returns `null` for no token, and `isGuestId` tells a guest id from a user's uuid.
+
 ### `mergeGuest({ guestSessionId, userId })`
 
 Moves what a guest owns to a user in one transaction and fires `guest:merged`. Returns `[null, { merged: true, notifications }]`. `404` for an unknown guest or user, `409` if the guest was already merged, `500` if a handler threw (everything is rolled back).
